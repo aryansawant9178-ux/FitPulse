@@ -11,8 +11,8 @@ android {
         applicationId = "com.asawant.fitpulse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "2.0"
     }
     // Release signing is read from keystore.properties (not committed). Without it, release builds are unsigned.
     val ksFile = rootProject.file("keystore.properties")
@@ -62,4 +62,5 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("org.osmdroid:osmdroid-android:6.1.20")
+    implementation("com.google.zxing:core:3.5.3")
 }

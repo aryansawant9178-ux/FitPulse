@@ -92,7 +92,11 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
     val owner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER; implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
     var front by remember { mutableStateOf(false) }
-    var video by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(0) }          // 0 photo, 1 video, 2 QR
+    val video = mode == 1
+    var filter by remember { mutableIntStateOf(0) }
+    var qrText by remember { mutableStateOf<String?>(null) }
+    val qrExec = remember { Executors.newSingleThreadExecutor() }
     var flash by remember { mutableIntStateOf(0) }       // 0 off 1 auto 2 on
     var timer by remember { mutableIntStateOf(0) }       // 0, 3, 10
     var grid by remember { mutableStateOf(false) }
@@ -109,13 +113,32 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
     val flipRot by animateFloatAsState(if (front) 180f else 0f, tween(450), label = "flip")
     var flashTrigger by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(front, video) {
+    LaunchedEffect(filter) {
+        val f = CamFilters[filter].second
+        if (f == null) previewView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+        else previewView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, android.graphics.Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(f) })
+    }
+    LaunchedEffect(front, mode) {
         val provider = ProcessCameraProvider.getInstance(ctx).get()
         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
         val sel = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         provider.unbindAll()
         runCatching {
-            if (video) {
+            if (mode == 2) {
+                val reader = com.google.zxing.MultiFormatReader()
+                val an = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                an.setAnalyzer(qrExec) { img ->
+                    runCatching {
+                        val pl = img.planes[0]; val b = pl.buffer; val d = ByteArray(b.remaining()); b.get(d)
+                        val src = com.google.zxing.PlanarYUVLuminanceSource(d, pl.rowStride, img.height, 0, 0, img.width, img.height, false)
+                        val r = reader.decodeWithState(com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(src)))
+                        ContextCompat.getMainExecutor(ctx).execute { if (qrText != r.text) { qrText = r.text; Alerts.vibrate(ctx, longArrayOf(0, 60)) } }
+                    }
+                    reader.reset(); img.close()
+                }
+                imageCapture = null; videoCapture = null
+                camera = provider.bindToLifecycle(owner, sel, preview, an)
+            } else if (video) {
                 val rec = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build()
                 val vc = VideoCapture.withOutput(rec)
                 videoCapture = vc; imageCapture = null
@@ -149,6 +172,26 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
         }
         val out = ImageCapture.OutputFileOptions.Builder(ctx.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv).build()
         flashTrigger++; Alerts.tick(ctx)
+        val matrix = CamFilters[filter].second
+        if (matrix != null) {
+            ic.takePicture(ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val rot = image.imageInfo.rotationDegrees
+                    val raw = image.toBitmap(); image.close()
+                    Thread {
+                        val m = android.graphics.Matrix().apply { postRotate(rot.toFloat()); if (front) postScale(-1f, 1f) }
+                        val rotated = android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                        val outBmp = android.graphics.Bitmap.createBitmap(rotated.width, rotated.height, android.graphics.Bitmap.Config.ARGB_8888)
+                        android.graphics.Canvas(outBmp).drawBitmap(rotated, 0f, 0f, android.graphics.Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(matrix) })
+                        val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                        uri?.let { u -> ctx.contentResolver.openOutputStream(u)?.use { outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) } }
+                        ContextCompat.getMainExecutor(ctx).execute { lastUri = uri }
+                    }.start()
+                }
+                override fun onError(e: ImageCaptureException) {}
+            })
+            return
+        }
         ic.takePicture(out, ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(o: ImageCapture.OutputFileResults) { lastUri = o.savedUri }
             override fun onError(e: ImageCaptureException) {}
@@ -229,6 +272,35 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
 
         // Bottom controls
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // QR result
+            AnimatedVisibility(mode == 2 && qrText != null) {
+                val t = qrText ?: ""
+                Surface(color = Color(0xFF1F1F1F), shape = RoundedCornerShape(20.dp), modifier = Modifier.padding(16.dp).fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("QR code found", color = Color(0xFFA8C7FA), fontWeight = FontWeight.Medium)
+                        Text(t, color = Color.White, maxLines = 4)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (t.startsWith("http")) TextButton({ runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t))) } }) { Text("Open link") }
+                            TextButton({
+                                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("QR", t))
+                            }) { Text("Copy") }
+                            TextButton({ qrText = null }) { Text("Scan again") }
+                        }
+                    }
+                }
+            }
+            // Filters
+            if (mode == 0) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp),
+                modifier = Modifier.padding(bottom = 14.dp)) {
+                items(CamFilters.size) { i ->
+                    val sel = filter == i
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(if (sel) Color.White else Color.White.copy(alpha = 0.12f))
+                        .clickable { filter = i; Alerts.tick(ctx) }.padding(14.dp, 7.dp)) {
+                        Text(CamFilters[i].first, color = if (sel) Color.Black else Color.White, fontSize = 13.sp)
+                    }
+                }
+            }
             // Zoom chips
             Row(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f)).padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -245,10 +317,10 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
             Spacer(Modifier.height(20.dp))
             // Mode switch
             Row(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f)).padding(4.dp)) {
-                listOf(false to "Photo", true to "Video").forEach { (v, n) ->
-                    val sel = video == v
+                listOf(0 to "Photo", 1 to "Video", 2 to "QR scan").forEach { (v, n) ->
+                    val sel = mode == v
                     Box(Modifier.clip(RoundedCornerShape(50)).background(if (sel) Color(0xFFD3E3FD) else Color.Transparent)
-                        .clickable(enabled = recording == null) { video = v }.padding(18.dp, 8.dp)) {
+                        .clickable(enabled = recording == null) { mode = v; qrText = null }.padding(18.dp, 8.dp)) {
                         Text(n, color = if (sel) Color(0xFF041E49) else Color.White, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -265,7 +337,8 @@ fun CameraScreen(back: () -> Unit, go: (String) -> Unit) {
                 }
                 Spacer(Modifier.weight(1f))
                 Shutter(video, recording != null) {
-                    if (video) toggleVideo()
+                    if (mode == 2) { qrText = null }
+                    else if (video) toggleVideo()
                     else if (timer == 0) takePhoto()
                     else if (countdown == 0) countdown = timer
                 }
@@ -414,3 +487,16 @@ fun estimateBpm(t: List<Long>, v: List<Float>): Int {
     val bpm = (60000f / med).toInt()
     return if (bpm in 40..200) bpm else 0
 }
+
+
+/** Name to colour matrix (null = no filter). */
+val CamFilters: List<Pair<String, FloatArray?>> = listOf(
+    "Normal" to null,
+    "Vivid" to android.graphics.ColorMatrix().apply { setSaturation(1.6f) }.array,
+    "Mono" to android.graphics.ColorMatrix().apply { setSaturation(0f) }.array,
+    "Sepia" to floatArrayOf(0.393f, 0.769f, 0.189f, 0f, 0f, 0.349f, 0.686f, 0.168f, 0f, 0f, 0.272f, 0.534f, 0.131f, 0f, 0f, 0f, 0f, 0f, 1f, 0f),
+    "Cool" to floatArrayOf(0.9f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1.2f, 0f, 15f, 0f, 0f, 0f, 1f, 0f),
+    "Warm" to floatArrayOf(1.2f, 0f, 0f, 0f, 15f, 0f, 1.05f, 0f, 0f, 5f, 0f, 0f, 0.85f, 0f, 0f, 0f, 0f, 0f, 1f, 0f),
+    "Fade" to floatArrayOf(0.8f, 0f, 0f, 0f, 40f, 0f, 0.8f, 0f, 0f, 40f, 0f, 0f, 0.8f, 0f, 40f, 0f, 0f, 0f, 1f, 0f),
+    "Noir" to android.graphics.ColorMatrix().apply { setSaturation(0f); postConcat(android.graphics.ColorMatrix(floatArrayOf(1.5f, 0f, 0f, 0f, -60f, 0f, 1.5f, 0f, 0f, -60f, 0f, 0f, 1.5f, 0f, -60f, 0f, 0f, 0f, 1f, 0f))) }.array,
+)

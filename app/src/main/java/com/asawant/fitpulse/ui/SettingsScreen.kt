@@ -30,6 +30,7 @@ import com.asawant.fitpulse.Burst
 import com.asawant.fitpulse.Settings
 import com.asawant.fitpulse.StepRepo
 import com.asawant.fitpulse.StepService
+import com.asawant.fitpulse.Share
 
 @SuppressLint("BatteryLife")
 @Composable
@@ -109,6 +110,18 @@ fun SettingsScreen(go: (String) -> Unit) {
             }
         }
 
+        item { SectionTitle("Smart extras") }
+        item {
+            Group {
+                SwitchRow(Icons.Rounded.RecordVoiceOver, "Voice coach", "Speaks milestones, km splits & workout cues", Settings.voiceCoach) { Settings.voiceCoach = it }
+                SwitchRow(Icons.Rounded.QueueMusic, "Workout music", "Auto-play your favourite songs when a workout starts", Settings.workoutMusic) { Settings.workoutMusic = it }
+                ListRow(Icons.Rounded.Widgets, "Home Screen widget", "Long-press your home screen → Widgets → FitPulse") {}
+                ListRow(Icons.Rounded.ToggleOn, "Quick Settings tile", "Pull down quick settings → edit ✏️ → drag in \"FitPulse steps\"") {}
+                ListRow(Icons.Rounded.Alarm, "Reminders", "Medicine, workout, water & sleep reminders") { go("reminders") }
+                ListRow(Icons.Rounded.FileDownload, "Export my data (CSV)", "Steps, weight, sleep, food & GPS walks") { Share.exportCsv(ctx) }
+            }
+        }
+
         item { SectionTitle("Reminders") }
         item {
             Group {
@@ -136,7 +149,7 @@ fun SettingsScreen(go: (String) -> Unit) {
                 ListRow(Icons.Rounded.Notifications, "System notification settings", null) {
                     ctx.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
                 }
-                ListRow(Icons.Rounded.Info, "FitPulse 1.0", "Made for ${Settings.userName.ifBlank { "you" }} • Material You design") {}
+                ListRow(Icons.Rounded.Info, "FitPulse 2.0", "Made for ${Settings.userName.ifBlank { "you" }} • Material You design") {}
             }
         }
     }

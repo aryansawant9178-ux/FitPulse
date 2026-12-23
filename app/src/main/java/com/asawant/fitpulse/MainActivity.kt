@@ -100,6 +100,7 @@ fun Root() {
             AppNav(nav, Modifier.padding(bottom = pad.calculateBottomPadding()))
         }
         burst?.let { b -> Celebration(b) { burst = null } }
+        BadgePopup()
     }
 }
 
@@ -134,6 +135,13 @@ fun AppNav(nav: NavHostController, modifier: Modifier) {
         composable("camera") { CameraScreen(back, go) }
         composable("gallery") { GalleryScreen(back) }
         composable("music") { MusicScreen(back) }
+        composable("sleep") { SleepScreen(back) }
+        composable("food") { FoodScreen(back) }
+        composable("weight") { WeightScreen(back) }
+        composable("reminders") { RemindersScreen(back) }
+        composable("badges") { BadgesScreen(back) }
+        composable("friends") { LeaderboardScreen(back) }
+        composable("jump") { JumpGameScreen(back) }
     }
 }
 

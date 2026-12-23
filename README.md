@@ -39,8 +39,18 @@ Made by **Aryan Arun Sawant**.
 - Smooth animations and haptic touch feedback (both can be turned off)
 - Goals, milestones, vibration strength, blink count, units (km/mi), body details
 
+## 🆕 New in 2.0
+
+**🩺 Health & tracking**: sleep log with 7-night chart, food & calorie log (with Indian quick-adds), weight log with trend line, daily reminders (medicine, workout, water, sleep), 15 achievement badges, XP levels and an avatar that evolves 🥚→🐉
+
+**⚡ Smart extras**: Home Screen step widget, Quick Settings tile, voice coach (milestones, km splits, workout cues), a new daily challenge every day, CSV export of all your data
+
+**🎉 Social & fun**: share a step card image, friends leaderboard by swapping QR codes, jump game using the motion sensor
+
+**🎵 Media**: 8 live camera filters, QR scanner mode, inline video player in the gallery, music equaliser + bass boost, favourites playlist, shuffle/repeat, search, auto workout music
+
 ## 🛠️ Tech
-Kotlin · Jetpack Compose · Material 3 · CameraX · Coil · osmdroid
+Kotlin · Jetpack Compose · Material 3 · CameraX · Coil · osmdroid · ZXing
 Min Android 8.0 (API 26) · Target Android 15 (API 35)
 
 ## 🏗️ Build

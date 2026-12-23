@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asawant.fitpulse.Settings
+import com.asawant.fitpulse.Share
+import androidx.compose.ui.graphics.toArgb
 import com.asawant.fitpulse.StepRepo
 import com.asawant.fitpulse.StepService
 import java.time.LocalTime
@@ -59,7 +61,12 @@ fun TodayScreen(go: (String) -> Unit) {
         item {
             Column(Modifier.padding(4.dp, 8.dp)) {
                 Text("$greet,", style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
-                Text(Settings.userName.ifBlank { "Friend" } + " 👋", style = MaterialTheme.typography.headlineLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(Settings.userName.ifBlank { "Friend" } + " 👋", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val accent = cs.primary.toArgb()
+                    FilledTonalIconButton({ Share.stepCard(ctx, accent) }) { Icon(Icons.Rounded.Share, "Share my steps") }
+                }
             }
         }
         item {
@@ -93,6 +100,8 @@ fun TodayScreen(go: (String) -> Unit) {
             }
         }
         item { MilestoneRow(steps) }
+        item { LevelCard(go) }
+        item { ChallengeCard() }
         item { WeekChart(go) }
         item {
             BouncyCard(Modifier.fillMaxWidth(), onClick = { go("water") }) {
@@ -122,6 +131,10 @@ fun TodayScreen(go: (String) -> Unit) {
                     Triple(Icons.Rounded.SelfImprovement, "Breathe", "breathe"),
                     Triple(Icons.Rounded.PhotoCamera, "Camera", "camera"),
                     Triple(Icons.Rounded.Headphones, "Music", "music"),
+                    Triple(Icons.Rounded.Bedtime, "Sleep", "sleep"),
+                    Triple(Icons.Rounded.Restaurant, "Food", "food"),
+                    Triple(Icons.Rounded.Leaderboard, "Friends", "friends"),
+                    Triple(Icons.Rounded.SportsGymnastics, "Jump game", "jump"),
                 )
                 items(q) { (ic, label, r) ->
                     BouncyCard(Modifier.width(110.dp), color = cs.surfaceContainerHigh, onClick = { go(r) }) {

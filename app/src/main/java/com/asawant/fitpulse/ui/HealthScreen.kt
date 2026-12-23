@@ -60,6 +60,13 @@ fun HealthScreen(go: (String) -> Unit) {
         HealthTool(Icons.Rounded.MonitorHeart, "Heart rate", "Finger on camera", "heart"),
         HealthTool(Icons.Rounded.SelfImprovement, "Breathing", "Calm in 2 minutes", "breathe"),
         HealthTool(Icons.Rounded.WaterDrop, "Water", "Hydration tracker", "water"),
+        HealthTool(Icons.Rounded.Bedtime, "Sleep", "Bedtime log & trends", "sleep"),
+        HealthTool(Icons.Rounded.Restaurant, "Food", "Calories eaten vs burned", "food"),
+        HealthTool(Icons.Rounded.MonitorWeight, "Weight", "Log & trend chart", "weight"),
+        HealthTool(Icons.Rounded.Alarm, "Reminders", "Medicine, workout & more", "reminders"),
+        HealthTool(Icons.Rounded.EmojiEvents, "Achievements", "Badges, XP & avatar", "badges"),
+        HealthTool(Icons.Rounded.Leaderboard, "Friends", "QR leaderboard", "friends"),
+        HealthTool(Icons.Rounded.SportsGymnastics, "Jump game", "Jump with your phone", "jump"),
         HealthTool(Icons.Rounded.MonitorWeight, "BMI & body", "BMI, BMR, ideal weight", "bmi"),
         HealthTool(Icons.Rounded.Sensors, "Body sensors", "Live phone sensors", "sensors"),
         HealthTool(Icons.Rounded.TouchApp, "Touch test", "Tap speed & reflex", "tap"),
@@ -185,11 +192,22 @@ fun WorkoutPlayer(index: Int, back: () -> Unit) {
     var left by remember { mutableIntStateOf(w.items[0].seconds) }
     var playing by remember { mutableStateOf(true) }
     val done = step >= w.items.size
+    LaunchedEffect(Unit) {
+        com.asawant.fitpulse.Coach.say(ctx, "Starting ${w.name}. First: ${w.items[0].name}")
+        if (com.asawant.fitpulse.Settings.workoutMusic) LocalPlayer.startWorkoutMusic(ctx)
+    }
     LaunchedEffect(step, playing) {
-        if (done) { Alerts.vibrate(ctx, longArrayOf(0, 200, 100, 400)); return@LaunchedEffect }
+        if (done) {
+            Alerts.vibrate(ctx, longArrayOf(0, 200, 100, 400))
+            com.asawant.fitpulse.Gamify.award(ctx, "workout"); com.asawant.fitpulse.Gamify.addXp(ctx, 50)
+            com.asawant.fitpulse.Challenges.markProgress(ctx, "workout", 1)
+            com.asawant.fitpulse.Coach.say(ctx, "Workout complete. Great effort!")
+            return@LaunchedEffect
+        }
         while (isActive && playing && left > 0) {
             delay(1000); left--
             if (left in 1..3) Alerts.tick(ctx)
+            if (left == 3) w.items.getOrNull(step + 1)?.let { com.asawant.fitpulse.Coach.say(ctx, "Next: ${it.name}") }
         }
         if (left == 0 && playing) {
             Alerts.vibrate(ctx, longArrayOf(0, 150, 80, 150))
@@ -388,6 +406,7 @@ fun BreathingScreen(back: () -> Unit) {
             phase = "Breathe out"; Alerts.vibrate(ctx, longArrayOf(0, 60, 80, 60), 1); size.animateTo(0.5f, tween(e * 1000, easing = EaseInOutSine))
             if (h2 > 0) { phase = "Hold"; delay(h2 * 1000L) }
             cycles++
+            com.asawant.fitpulse.Challenges.markProgress(ctx, "breathe", cycles)
         }
     }
     SubScaffold("Breathing", back) { p ->

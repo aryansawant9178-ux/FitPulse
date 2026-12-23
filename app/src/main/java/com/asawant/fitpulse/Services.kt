@@ -103,6 +103,7 @@ object Alerts {
         if (b.goal) vibrate(c, longArrayOf(0, 200, 100, 200, 100, 500))
         else vibrate(c, longArrayOf(0, 120, 80, 120))
         if (Settings.torchBlink) blinkTorch(c, if (b.goal) Settings.blinkCount + 2 else Settings.blinkCount)
+        Coach.say(c, if (b.goal) "Amazing! You reached your daily goal of ${b.steps} steps." else "Great job! ${b.steps} steps done.")
         if (b.goal && Settings.notifyGoal) notify(
             c, 2001, CH_ACH, "🏆 Daily goal smashed!",
             "You reached ${"%,d".format(b.steps)} steps today. Amazing work, ${Settings.userName}!"
@@ -165,6 +166,10 @@ class StepService : Service(), SensorEventListener {
         override fun run() {
             StepRepo.rollIfNewDay()
             updateLive(true)
+            StepWidget.update(this@StepService)
+            runCatching { checkReminders() }
+            Challenges.check(this@StepService)
+            if (StepRepo.water.value >= Settings.waterGoal) Gamify.award(this@StepService, "water")
             val now = SystemClock.elapsedRealtime()
             val hour = LocalTime.now().hour
             if (Settings.waterReminder && now - lastWater > Settings.waterIntervalMin * 60_000L && hour in 8..22) {
@@ -211,7 +216,29 @@ class StepService : Service(), SensorEventListener {
 
     private fun onSteps(n: Int) {
         StepRepo.add(n)?.let { Alerts.celebrate(this, it) }
+        Gamify.onSteps(this, StepRepo.today.value, n)
+        StepWidget.update(this, false)
         updateLive(false)
+    }
+
+    private val firedReminders = HashSet<String>()
+    private fun checkReminders() {
+        val now = LocalTime.now(); val hm = "%02d:%02d".format(now.hour, now.minute)
+        Logs.list(this, Logs.REMIND).forEachIndexed { i, r ->
+            if (!r.optBoolean("on", true)) return@forEachIndexed
+            val t = r.optString("time")
+            val key = "${Logs.today()}-$i-$t"
+            // fire if within the last 2 minutes and not yet fired today
+            val parts = t.split(":"); if (parts.size != 2) return@forEachIndexed
+            val target = LocalTime.of(parts[0].toIntOrNull() ?: 0, parts[1].toIntOrNull() ?: 0)
+            val diff = java.time.Duration.between(target, now).toMinutes()
+            if (diff in 0..2 && key !in firedReminders) {
+                firedReminders += key
+                val emoji = when (r.optString("kind")) { "medicine" -> "💊"; "workout" -> "💪"; "water" -> "💧"; "sleep" -> "😴"; else -> "⏰" }
+                Alerts.notify(this, 5000 + i, Alerts.CH_REM, "$emoji ${r.optString("title")}", "Reminder for $hm")
+                Alerts.vibrate(this, longArrayOf(0, 250, 120, 250))
+            }
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -298,6 +325,8 @@ class TrackingService : Service(), LocationListener {
         Tracking.maxKmh.value = 0f; Tracking.speedKmh.value = 0f; Tracking.paused.value = false
         Tracking.stepsAtStart.value = StepRepo.today.value
         Tracking.running.value = true
+        Coach.say(this, "Workout started. Let's go!")
+        if (Settings.workoutMusic) com.asawant.fitpulse.ui.LocalPlayer.startWorkoutMusic(this)
         runCatching { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, this, Looper.getMainLooper()) }
         runCatching { lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, this, Looper.getMainLooper()) }
         handler.post(clock)
@@ -318,7 +347,14 @@ class TrackingService : Service(), LocationListener {
         if (prev != null) {
             val d = prev.distanceTo(loc)
             if (d < 1.5f) return
+            val before = Tracking.distance.value
             Tracking.distance.value += d
+            if ((before / 1000).toInt() < (Tracking.distance.value / 1000).toInt()) {
+                val km = (Tracking.distance.value / 1000).toInt()
+                val pace = Tracking.elapsed.value / (Tracking.distance.value / 1000f)
+                Coach.say(this, "$km kilometre${if (km > 1) "s" else ""} done. Pace ${(pace / 60).toInt()} minutes ${(pace % 60).toInt()} seconds per kilometre. Keep going!")
+                Alerts.vibrate(this, longArrayOf(0, 150, 100, 150))
+            }
         }
         val kmh = if (loc.hasSpeed()) loc.speed * 3.6f
             else if (prev != null) prev.distanceTo(loc) / ((loc.time - prev.time).coerceAtLeast(1) / 1000f) * 3.6f else 0f
@@ -335,8 +371,12 @@ class TrackingService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         if (::lm.isInitialized) runCatching { lm.removeUpdates(this) }
-        if (Tracking.running.value && Tracking.elapsed.value > 10)
+        if (Tracking.running.value && Tracking.elapsed.value > 10) {
             StepRepo.saveSession(Tracking.distance.value, Tracking.elapsed.value, Tracking.maxKmh.value)
+            Gamify.award(this, "gps"); Gamify.addXp(this, (Tracking.distance.value / 100).toInt())
+            Challenges.markProgress(this, "gps", Tracking.distance.value.toInt())
+            Coach.say(this, "Workout finished. You covered ${"%.2f".format(Tracking.distance.value / 1000f)} kilometres. Well done!")
+        }
         Tracking.running.value = false
         super.onDestroy()
     }

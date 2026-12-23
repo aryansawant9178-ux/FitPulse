@@ -21,6 +21,8 @@ class FitApp : Application() {
         Settings.init(this)
         StepRepo.init(this)
         Alerts.createChannels(this)
+        Gamify.init(this)
+        Challenges.doneState.value = Challenges.done(this)
     }
 }
 
@@ -95,6 +97,14 @@ object Settings {
     var strideCm by floatPref("strideCm", 70f)
     var useKm by boolPref("useKm", true)
     var waterGoal by intPref("waterGoal", 8)
+
+    // Extras
+    var voiceCoach by boolPref("voiceCoach", true)
+    var workoutMusic by boolPref("workoutMusic", false)
+    var foodGoal by intPref("foodGoal", 2000)
+    var shuffle by boolPref("shuffle", false)
+    var repeatMode by intPref("repeatMode", 1)   // 0 off, 1 all, 2 one
+    var eqPreset by intPref("eqPreset", -1)
 
     val stride: Float get() = if (strideAuto) heightCm * 0.415f else strideCm
 }

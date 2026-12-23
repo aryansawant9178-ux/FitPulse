@@ -58,6 +58,10 @@ import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
 import com.asawant.fitpulse.Alerts
 import kotlinx.coroutines.delay
+import com.asawant.fitpulse.Logs
+import com.asawant.fitpulse.Settings
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.viewinterop.AndroidView
 
 // ---------- Phone-wide music controller ----------
 
@@ -160,17 +164,56 @@ object LocalPlayer {
     val current = mutableStateOf<Int>(-1)
     val playing = mutableStateOf(false)
     var songs: List<Song> = emptyList()
+    var eq: android.media.audiofx.Equalizer? = null
+    var bass: android.media.audiofx.BassBoost? = null
+    private val history = ArrayList<Int>()
+
     fun play(c: Context, i: Int) {
         if (i !in songs.indices) return
-        mp?.release()
+        mp?.release(); eq?.release(); bass?.release()
         mp = MediaPlayer().apply {
             setDataSource(c, songs[i].uri)
-            setOnCompletionListener { play(c, (current.value + 1) % songs.size) }
+            setOnCompletionListener { next(c, auto = true) }
             prepare(); start()
         }
+        runCatching {
+            eq = android.media.audiofx.Equalizer(0, mp!!.audioSessionId).apply {
+                enabled = true
+                if (Settings.eqPreset in 0 until numberOfPresets) usePreset(Settings.eqPreset.toShort())
+            }
+            bass = android.media.audiofx.BassBoost(0, mp!!.audioSessionId).apply { enabled = true; setStrength(Settings.sp.getInt("bass", 0).toShort()) }
+        }
+        history += i
         current.value = i; playing.value = true
     }
     fun toggle() { mp?.let { if (it.isPlaying) { it.pause(); playing.value = false } else { it.start(); playing.value = true } } }
+    fun next(c: Context, auto: Boolean = false) {
+        if (songs.isEmpty()) return
+        if (auto && Settings.repeatMode == 2) { play(c, current.value); return }
+        val n = if (Settings.shuffle) songs.indices.random() else current.value + 1
+        if (n >= songs.size) { if (Settings.repeatMode == 1 || !auto) play(c, 0) else { playing.value = false } } else play(c, n)
+    }
+    fun prev(c: Context) {
+        val m = mp
+        if (m != null && m.currentPosition > 3000) { m.seekTo(0); return }
+        if (history.size >= 2) { history.removeAt(history.lastIndex); play(c, history.removeAt(history.lastIndex)) }
+        else play(c, (current.value - 1).coerceAtLeast(0))
+    }
+    fun favourites(c: Context): Set<String> = Logs.list(c, Logs.PLAYLIST).map { it.optString("uri") }.toSet()
+    fun toggleFav(c: Context, s: Song) {
+        val list = Logs.list(c, Logs.PLAYLIST)
+        if (list.any { it.optString("uri") == s.uri.toString() }) Logs.save(c, Logs.PLAYLIST, list.filter { it.optString("uri") != s.uri.toString() })
+        else Logs.add(c, Logs.PLAYLIST, org.json.JSONObject().put("uri", s.uri.toString()))
+    }
+    /** Auto-plays favourites (or the whole library) when a workout starts. */
+    fun startWorkoutMusic(c: Context) {
+        if (playing.value) return
+        if (songs.isEmpty()) songs = loadSongs(c)
+        if (songs.isEmpty()) return
+        val fav = favourites(c)
+        val pool = songs.indices.filter { songs[it].uri.toString() in fav }.ifEmpty { songs.indices.toList() }
+        runCatching { play(c, pool.random()) }
+    }
 }
 
 fun loadSongs(c: Context): List<Song> {
@@ -199,19 +242,69 @@ fun MusicScreen(back: () -> Unit) {
     LaunchedEffect(ok) { if (ok) { songs = loadSongs(ctx); LocalPlayer.songs = songs } }
     val cur by LocalPlayer.current
     val playing by LocalPlayer.playing
+    val v by Logs.version
+    val favs = remember(v) { LocalPlayer.favourites(ctx) }
+    var onlyFav by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var showEq by remember { mutableStateOf(false) }
+    var pos by remember { mutableIntStateOf(0) }
+    LaunchedEffect(cur, playing) { while (true) { pos = runCatching { LocalPlayer.mp?.currentPosition ?: 0 }.getOrDefault(0); delay(500) } }
+    val shown = songs.withIndex().filter { (!onlyFav || it.value.uri.toString() in favs) && (query.isBlank() || it.value.title.contains(query, true) || it.value.artist.contains(query, true)) }
     SubScaffold("Music", back) { p ->
         LazyColumn(contentPadding = PaddingValues(16.dp, p.calculateTopPadding(), 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { SectionTitle("Now playing on your phone") }
             item { PhoneMusicCard(full = true) }
+            if (cur in songs.indices) item {
+                val s = songs[cur]
+                BouncyCard(Modifier.fillMaxWidth(), color = cs.primaryContainer) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), s.albumId), null,
+                            Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).background(cs.primary.copy(alpha = .2f)), contentScale = ContentScale.Crop)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cs.onPrimaryContainer)
+                            Text(s.artist, maxLines = 1, color = cs.onPrimaryContainer.copy(alpha = .8f))
+                        }
+                        IconButton({ LocalPlayer.toggleFav(ctx, s) }) {
+                            Icon(if (s.uri.toString() in favs) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", tint = cs.onPrimaryContainer)
+                        }
+                    }
+                    Slider(pos.toFloat().coerceAtMost(s.dur.toFloat()), { LocalPlayer.mp?.seekTo(it.toInt()); pos = it.toInt() }, valueRange = 0f..s.dur.toFloat().coerceAtLeast(1f))
+                    Row { Text(fmtTime(pos / 1000L), style = MaterialTheme.typography.labelSmall); Spacer(Modifier.weight(1f)); Text(fmtTime(s.dur / 1000), style = MaterialTheme.typography.labelSmall) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ Settings.shuffle = !Settings.shuffle }) { Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (Settings.shuffle) cs.primary else cs.onPrimaryContainer.copy(alpha = .5f)) }
+                        IconButton({ LocalPlayer.prev(ctx) }) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(32.dp)) }
+                        FilledIconButton({ LocalPlayer.toggle() }, Modifier.size(60.dp)) { Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play", Modifier.size(32.dp)) }
+                        IconButton({ LocalPlayer.next(ctx) }) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(32.dp)) }
+                        IconButton({ Settings.repeatMode = (Settings.repeatMode + 1) % 3 }) {
+                            Icon(if (Settings.repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat",
+                                tint = if (Settings.repeatMode > 0) cs.primary else cs.onPrimaryContainer.copy(alpha = .5f))
+                        }
+                    }
+                    TextButton({ showEq = !showEq }) { Icon(Icons.Rounded.GraphicEq, null); Text("  Equaliser & bass") }
+                    AnimatedVisibility(showEq) { EqualizerPanel() }
+                }
+            }
             item { SectionTitle("Your music library") }
             if (!ok) item {
                 Box(Modifier.height(380.dp)) {
                     PermissionWall(Icons.Rounded.LibraryMusic, "Music access", "Allow access to play songs stored on your phone.", arrayOf(perm)) { ok = has(ctx, perm) }
                 }
-            } else if (songs.isEmpty()) item { Text("No songs found on this phone.", color = cs.onSurfaceVariant) }
-            itemsIndexed(songs) { i, s ->
+            } else {
+                item {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search songs") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        FilterChip(!onlyFav, { onlyFav = false }, { Text("All (${songs.size})") })
+                        FilterChip(onlyFav, { onlyFav = true }, { Text("❤️ Favourites (${favs.size})") })
+                        AssistChip({ if (shown.isNotEmpty()) { Settings.shuffle = true; LocalPlayer.play(ctx, shown.random().index) } }, { Text("🔀 Shuffle play") })
+                    }
+                }
+                if (songs.isEmpty()) item { Text("No songs found on this phone.", color = cs.onSurfaceVariant) }
+            }
+            items(shown) { (i, s) ->
                 val sel = i == cur
-                Surface(shape = MaterialTheme.shapes.medium, color = if (sel) cs.primaryContainer else cs.surfaceContainer,
+                Surface(shape = MaterialTheme.shapes.medium, color = if (sel) cs.secondaryContainer else cs.surfaceContainer,
                     modifier = Modifier.fillMaxWidth().clickable { if (sel) LocalPlayer.toggle() else runCatching { LocalPlayer.play(ctx, i) }; Alerts.tick(ctx) }) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsyncImage(ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), s.albumId), null,
@@ -222,9 +315,45 @@ fun MusicScreen(back: () -> Unit) {
                             Text("${s.artist} • ${fmtTime(s.dur / 1000)}", maxLines = 1, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                         if (sel) Icon(if (playing) Icons.Rounded.GraphicEq else Icons.Rounded.Pause, null, tint = cs.primary)
+                        IconButton({ LocalPlayer.toggleFav(ctx, s) }) {
+                            Icon(if (s.uri.toString() in favs) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", tint = if (s.uri.toString() in favs) Color(0xFFE53935) else cs.onSurfaceVariant)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun EqualizerPanel() {
+    val eq = LocalPlayer.eq
+    val cs = MaterialTheme.colorScheme
+    if (eq == null) { Text("Equaliser isn't supported on this phone.", color = cs.onSurfaceVariant); return }
+    var tick by remember { mutableIntStateOf(0) }
+    val range = eq.bandLevelRange
+    Column {
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items((0 until eq.numberOfPresets).toList()) { i ->
+                FilterChip(Settings.eqPreset == i, { runCatching { eq.usePreset(i.toShort()) }; Settings.eqPreset = i; tick++ }, { Text(eq.getPresetName(i.toShort())) })
+            }
+        }
+        key(tick) {
+            for (b in 0 until eq.numberOfBands) {
+                val hz = eq.getCenterFreq(b.toShort()) / 1000
+                var lvl by remember { mutableFloatStateOf(eq.getBandLevel(b.toShort()).toFloat()) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall)
+                    Slider(lvl, { lvl = it; runCatching { eq.setBandLevel(b.toShort(), it.toInt().toShort()) }; Settings.eqPreset = -1 },
+                        valueRange = range[0].toFloat()..range[1].toFloat(), modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        var bass by remember { mutableFloatStateOf(Settings.sp.getInt("bass", 0).toFloat()) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Bass", Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall)
+            Slider(bass, { bass = it; Settings.sp.edit().putInt("bass", it.toInt()).apply(); runCatching { LocalPlayer.bass?.setStrength(it.toInt().toShort()) } },
+                valueRange = 0f..1000f, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -349,8 +478,11 @@ fun GalleryScreen(back: () -> Unit) {
                         contentAlignment = Alignment.Center) {
                         AsyncImage(m.uri, null, loader, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y },
                             contentScale = ContentScale.Fit)
-                        if (m.video) FilledIconButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(m.uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) },
-                            Modifier.size(72.dp)) { Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(40.dp)) }
+                        if (m.video) {
+                            var play by remember { mutableStateOf(false) }
+                            if (play && pager.currentPage == pg) InlineVideo(m.uri)
+                            else FilledIconButton({ play = true }, Modifier.size(72.dp)) { Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(40.dp)) }
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)) {
@@ -366,4 +498,17 @@ fun GalleryScreen(back: () -> Unit) {
         }
     }
     androidx.activity.compose.BackHandler(viewer >= 0) { viewer = -1 }
+}
+
+
+@Composable
+fun InlineVideo(uri: Uri) {
+    val ctx = LocalContext.current
+    AndroidView({
+        android.widget.VideoView(it).apply {
+            setVideoURI(uri)
+            val mc = android.widget.MediaController(it); mc.setAnchorView(this); setMediaController(mc)
+            setOnPreparedListener { p -> p.isLooping = false; start() }
+        }
+    }, Modifier.fillMaxSize().background(Color.Black), onRelease = { it.stopPlayback() })
 }
